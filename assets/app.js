@@ -46,17 +46,103 @@ if(MODE==='home'){
 }
 // ---------- lightbox (shared) ----------
 var cur=null,curList=null,lastFocus=null;
+
+// ---------- protected playback ----------
+var activeHls=null,hlsPromise=null,playToken=0,shieldObserver=null;
+function loadHls(){
+ if(window.Hls)return Promise.resolve(window.Hls);
+ if(!hlsPromise)hlsPromise=new Promise(function(resolve,reject){
+   var s=document.createElement('script');s.src='assets/hls-1.7.5.min.js';s.async=true;
+   s.onload=function(){if(window.Hls)resolve(window.Hls);else{hlsPromise=null;reject(new Error('Video player unavailable'));}};
+   s.onerror=function(){hlsPromise=null;s.remove();reject(new Error('Video player unavailable'));};
+   document.head.appendChild(s);
+ });
+ return hlsPromise;
+}
+function stopStream(){
+ playToken++;
+ if(activeHls){activeHls.destroy();activeHls=null;}
+ if(shieldObserver){shieldObserver.disconnect();shieldObserver=null;}
+ var v=document.querySelector('#lb-media video');
+ if(v){v.pause();v.removeAttribute('src');v.load();}
+}
+function streamHtml(p){
+ return '<video poster="thumbs/'+p.th+'.jpg" controls controlslist="nodownload noremoteplayback" disablepictureinpicture disableremoteplayback playsinline webkit-playsinline draggable="false" preload="metadata" title="'+esc(p.t)+'"></video>';
+}
+function startStream(p){
+ var m=$('lb-media'),v=m.querySelector('video'),token=playToken,src=p.src;
+ if(!v)return;
+ v.disablePictureInPicture=true;v.disableRemotePlayback=true;
+ function showError(){
+   if(token!==playToken||m.querySelector('.stream-error'))return;
+   var e=document.createElement('p');e.className='stream-error';e.textContent='This video could not be loaded. Please close this window and try again.';m.appendChild(e);
+ }
+ function native(){
+   if(token!==playToken)return;
+   if(activeHls){activeHls.destroy();activeHls=null;}
+   if(v.canPlayType('application/vnd.apple.mpegurl')){
+     var t=v.currentTime||0;
+     v.src=src;
+     if(t)v.addEventListener('loadedmetadata',function(){try{v.currentTime=t;}catch(e){}},{once:true});
+   }else showError();
+ }
+ var ua=navigator.userAgent||'';
+ var ios=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ if(ios&&v.canPlayType('application/vnd.apple.mpegurl')){native();return;}
+ loadHls().then(function(H){
+   if(token!==playToken)return;
+   if(!H.isSupported()){native();return;}
+   var h=new H({enableWorker:true});activeHls=h;
+   var net=0,media=0;
+   h.on(H.Events.ERROR,function(ev,data){
+     if(token!==playToken||!data.fatal)return;
+     if(data.type===H.ErrorTypes.NETWORK_ERROR&&net<2){net++;h.startLoad();}
+     else if(data.type===H.ErrorTypes.MEDIA_ERROR&&media<1){media++;h.recoverMediaError();}
+     else native();
+   });
+   h.loadSource(src);h.attachMedia(v);
+ }).catch(function(){native();});
+}
+function shieldDrive(){
+ var m=$('lb-media'),f=m.querySelector('iframe');if(!f)return;
+ var sh=document.createElement('div');sh.className='drive-popout-block';sh.setAttribute('aria-hidden','true');
+ m.appendChild(sh);
+ function place(){
+   if(!f.isConnected)return;
+   var a=m.getBoundingClientRect(),b=f.getBoundingClientRect();
+   sh.style.left=(b.right-a.left-m.clientLeft+m.scrollLeft-60)+'px';
+   sh.style.top=(b.top-a.top-m.clientTop+m.scrollTop)+'px';
+ }
+ place();
+ if(window.ResizeObserver){shieldObserver=new ResizeObserver(place);shieldObserver.observe(m);shieldObserver.observe(f);}
+ f.addEventListener('load',place);
+ requestAnimationFrame(place);
+}
+window.addEventListener('resize',function(){
+ var m=$('lb-media'),f=m&&m.querySelector('iframe'),sh=m&&m.querySelector('.drive-popout-block');
+ if(!f||!sh)return;
+ var a=m.getBoundingClientRect(),b=f.getBoundingClientRect();
+ sh.style.left=(b.right-a.left-m.clientLeft+m.scrollLeft-60)+'px';
+ sh.style.top=(b.top-a.top-m.clientTop+m.scrollTop)+'px';
+});
+document.addEventListener('contextmenu',function(e){
+ if(e.target&&e.target.closest&&e.target.closest('#lb-media,.intro-player,.thumb,video'))e.preventDefault();
+});
+document.addEventListener('dragstart',function(e){
+ if(e.target&&e.target.closest&&e.target.closest('#lb-media,.intro-player,.thumb,video'))e.preventDefault();
+});
+
 var INTRO={i:-1,c:'intro',s:'',t:'Intro video',d:'A short introduction to who I am and the video editing and AI video work I do.',tl:[],cl:'',du:'1:46',o:'h',th:'11j8UJqeaYnLLh_OPchQLvPYXmxpvehrA',v:[['11j8UJqeaYnLLh_OPchQLvPYXmxpvehrA','Intro video',0]]};
-function openIntro(){cur=INTRO;curList=[INTRO];lastFocus=document.activeElement;$('lb').hidden=false;document.body.classList.add('lock');$('lb-cat').textContent='Intro video';$('lb-title').textContent=INTRO.t;$('lb-desc').textContent=INTRO.d;$('lb-tools').innerHTML='';$('lb-vers').innerHTML='';$('lb-media').className='lb-media h';$('lb-media').innerHTML='<iframe src="https://drive.google.com/file/d/'+INTRO.v[0][0]+'/preview?autoplay=1" allow="autoplay; fullscreen" allowfullscreen title="Arjel Rogelio intro video"></iframe>';$('lb-open').href='https://drive.google.com/file/d/'+INTRO.v[0][0]+'/view';$('lb-open').textContent='Open in Google Drive ↗';$('lb').classList.add('is-intro');history.replaceState(null,'',location.pathname+location.search+'#p='+INTRO.v[0][0]);setTimeout(function(){document.querySelector('.lb-x').focus()},30)}
+function openIntro(){stopStream();cur=INTRO;curList=[INTRO];lastFocus=document.activeElement;$('lb').hidden=false;document.body.classList.add('lock');$('lb-cat').textContent='Intro video';$('lb-title').textContent=INTRO.t;$('lb-desc').textContent=INTRO.d;$('lb-tools').innerHTML='';$('lb-vers').innerHTML='';$('lb-media').className='lb-media h';$('lb-media').innerHTML='<iframe src="https://drive.google.com/file/d/'+INTRO.v[0][0]+'/preview?autoplay=1" allow="autoplay; fullscreen" allowfullscreen title="Arjel Rogelio intro video"></iframe>';shieldDrive();$('lb').classList.add('is-intro');history.replaceState(null,'',location.pathname+location.search+'#p='+INTRO.v[0][0]);setTimeout(function(){document.querySelector('.lb-x').focus()},30)}
 document.addEventListener('click',function(e){if(e.target.closest('[data-intro]'))openIntro()});
 function openP(i,ctx){var p=P[i];if(!p)return;$('lb').classList.remove('is-intro');cur=p;curList=ctx||list;lastFocus=document.activeElement;$('lb').hidden=false;document.body.classList.add('lock');
 $('lb-cat').textContent=p.b?'AI UGC Ads · Best AI UGC ads':catName[p.c]+(p.s?' · '+p.s:'');$('lb-title').textContent=p.t;$('lb-desc').textContent=p.d+(p.cl?' Client/project: '+p.cl+'.':'');
 $('lb-tools').innerHTML=p.tl.map(function(t){return '<span>Made with '+esc(t)+'</span>'}).join('');
 $('lb-vers').innerHTML=p.v.length>1?p.v.map(function(v,j){return '<button data-j="'+j+'" aria-pressed="'+(j===0)+'">'+esc(v[1])+'</button>'}).join(''):'';
 showV(0);history.replaceState(null,'',location.pathname+location.search+'#p='+p.v[0][0]);setTimeout(function(){document.querySelector('.lb-x').focus()},30)}
-function showV(j){var v=cur.v[j];var m=$('lb-media');m.className='lb-media '+(v[2]?'s':cur.o);if(cur.src){m.innerHTML='<video src="'+esc(cur.src)+'" poster="thumbs/'+cur.th+'.jpg" controls playsinline preload="metadata" title="'+esc(cur.t)+'"></video>';$('lb-open').href=cur.src;$('lb-open').textContent='Open video file ↗'}else{m.innerHTML='<iframe src="https://drive.google.com/file/d/'+v[0]+'/preview" allow="autoplay; fullscreen" allowfullscreen title="'+esc(cur.t+' · '+v[1])+'"></iframe>';$('lb-open').href='https://drive.google.com/file/d/'+v[0]+'/view';$('lb-open').textContent='Open in Google Drive ↗'}
+function showV(j){var v=cur.v[j];var m=$('lb-media');stopStream();m.className='lb-media '+(v[2]?'s':cur.o);if(cur.src){m.innerHTML=streamHtml(cur);startStream(cur);}else{m.innerHTML='<iframe src="https://drive.google.com/file/d/'+v[0]+'/preview" allow="autoplay; fullscreen" allowfullscreen title="'+esc(cur.t+' · '+v[1])+'"></iframe>';shieldDrive();}
 [].forEach.call($('lb-vers').children,function(b){b.setAttribute('aria-pressed',b.dataset.j==j)})}
-function closeLb(){$('lb').hidden=true;$('lb-media').innerHTML='';document.body.classList.remove('lock');history.replaceState(null,'',location.pathname+location.search);if(lastFocus)lastFocus.focus()}
+function closeLb(){stopStream();$('lb').hidden=true;$('lb-media').innerHTML='';document.body.classList.remove('lock');history.replaceState(null,'',location.pathname+location.search);if(lastFocus)lastFocus.focus()}
 function step(d){if(!cur||!curList||cur===INTRO)return;var idx=curList.indexOf(cur);if(idx<0)idx=0;var n=curList[(idx+d+curList.length)%curList.length];openP(n.i,curList)}
 document.addEventListener('click',function(e){var c=e.target.closest('.card');if(c){var ctx=c.closest('#best-grid')?best:(c.closest('#featured')?P.filter(function(p){return p.f}):list);openP(+c.dataset.i,ctx);return}if(e.target.closest('[data-close]'))closeLb()});
 $('lb-vers').addEventListener('click',function(e){var b=e.target.closest('button');if(b)showV(+b.dataset.j)});
